@@ -5,7 +5,7 @@ import { usePathname, useRouter } from 'next/navigation'
 import {
   LayoutDashboard, Users, UserCircle, Clock, Bookmark,
   Settings, LogOut, Zap, Search, Shield, Star,
-  Sparkles, Trophy, Key, ShieldCheck, Receipt, X,
+  Sparkles, Trophy, Key, ShieldCheck, X,
 } from 'lucide-react'
 import { createClient } from '@/lib/supabase'
 import { clearLicense } from '@/lib/license'
@@ -45,8 +45,7 @@ const BASE_NAV_GROUPS = [
   {
     label: 'Tools',
     items: [
-      { href: '/spoofer', label: 'Spoofer',  icon: Shield   },
-      { href: '/invoice', label: 'Invoices', icon: Receipt  },
+      { href: '/spoofer', label: 'Spoofer', icon: Shield },
     ],
   },
   {
