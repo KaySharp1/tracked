@@ -1,0 +1,13 @@
+{
+  "functions": {
+    "app/api/scrape/reddit/route.ts": { "maxDuration": 60 },
+    "app/api/scrape/instagram/route.ts": { "maxDuration": 60 },
+    "app/api/scrape/tiktok/route.ts": { "maxDuration": 60 },
+    "app/api/scrape/tiktok/videos/route.ts": { "maxDuration": 60 },
+    "app/api/scrape/twitter/route.ts": { "maxDuration": 60 },
+    "app/api/ai-studio/reddit/route.ts": { "maxDuration": 60 },
+    "app/api/ai-studio/instagram/route.ts": { "maxDuration": 60 },
+    "app/api/ai-studio/tiktok/route.ts": { "maxDuration": 60 },
+    "app/api/ai-studio/twitter/route.ts": { "maxDuration": 60 }
+  }
+}

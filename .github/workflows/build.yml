@@ -1,0 +1,116 @@
+name: Build Trackify
+
+on:
+  push:
+    tags:
+      - 'v*'          # triggers on v1.0.0, v1.2.3, etc.
+  workflow_dispatch:  # lets you trigger manually from GitHub UI
+
+jobs:
+
+  # ── Windows (.exe installer) ─────────────────────────────────────────────────
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Write .env.production
+        shell: bash
+        run: |
+          cat > .env.production << 'EOF'
+          NEXT_PUBLIC_SUPABASE_URL=${{ secrets.SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_APP_ENV=production
+          EOF
+
+      - name: Build Windows
+        run: npm run electron:build:win
+        env:
+          ELECTRON_BUILD: true
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Trackify-Windows
+          path: dist/Trackify-*-win.exe
+          retention-days: 30
+
+  # ── Mac (.dmg, both Intel + Apple Silicon) ───────────────────────────────────
+  build-mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Write .env.production
+        run: |
+          cat > .env.production << 'EOF'
+          NEXT_PUBLIC_SUPABASE_URL=${{ secrets.SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_APP_ENV=production
+          EOF
+
+      - name: Build Mac
+        run: npm run electron:build:mac
+        env:
+          ELECTRON_BUILD: true
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload Mac DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: Trackify-Mac
+          path: dist/Trackify-*-mac.dmg
+          retention-days: 30
+
+  # ── Create GitHub Release with both files attached ───────────────────────────
+  release:
+    needs: [build-windows, build-mac]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
+    steps:
+      - name: Download Windows build
+        uses: actions/download-artifact@v4
+        with:
+          name: Trackify-Windows
+          path: release/
+
+      - name: Download Mac build
+        uses: actions/download-artifact@v4
+        with:
+          name: Trackify-Mac
+          path: release/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          body: |
+            ## Trackify ${{ github.ref_name }}
+
+            ### Install
+
+            **Windows:** Download the `.exe`, run it, click through the installer.
+            > Windows may show a SmartScreen warning — click **More info → Run anyway**.
+
+            **Mac:** Download the `.dmg`, open it, drag Trackify to Applications.
+            > macOS will block it the first time — right-click the app → **Open** → **Open**.
+            > Or run in Terminal: `xattr -d com.apple.quarantine /Applications/Trackify.app`

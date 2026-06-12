@@ -1,0 +1,464 @@
+================================================================================
+TRACKIFY — FULL APP DESCRIPTION & TECHNICAL NOTES
+(Written for context handoff — paste this into a new Claude conversation)
+================================================================================
+
+--------------------------------------------------------------------------------
+OVERVIEW
+--------------------------------------------------------------------------------
+App name: Trackify (was previously called OFMPro — some old files/comments may
+still say OFMPro).
+
+Type: Next.js 14 App Router web app + optional Electron desktop wrapper.
+Database: Supabase (Postgres).
+Styling: Tailwind CSS.
+Charts: Recharts.
+Scraping: Apify (paid actor API) for Instagram, TikTok, Twitter/X.
+          Direct Reddit JSON API (no auth, no Apify).
+Deployment: Vercel (vercel.json sets maxDuration: 60 for scraper routes).
+
+Purpose: Internal agency dashboard for OnlyFans / content creator management
+agencies. Tracks multiple creator accounts, their social media stats, schedules
+shifts for employees (chatters), logs revenue, manages content vault, and has
+deep social media intelligence scraping.
+
+--------------------------------------------------------------------------------
+PAGES (app router — app/**/page.tsx)
+--------------------------------------------------------------------------------
+/                   → Landing / marketing page
+/login              → Auth login
+/signup             → Auth signup
+/activate           → License activation
+/upgrade            → Upgrade / pricing
+/license            → License management
+/dashboard          → Main dashboard — overview of all accounts, quick stats
+/accounts           → Manage saved social accounts (add/edit/delete)
+                      Each account has: handle, platform, followers, assigned
+                      model, onlyfans_url, fansly_url, linktree_url
+/models             → Model profiles page
+/models/[id]        → Individual model detail page
+/employees          → Employee (chatter) management
+/shifts             → Shift scheduling for chatters
+/revenue            → Revenue logging and charts
+/posts              → Content posts tracker
+/vault              → Content vault — stores media items with thumbnail, title,
+                      platform, tags; thumbnails from CDN use proxy image route
+/scraper            → *** MAIN INTELLIGENCE PAGE *** (see full detail below)
+/leaderboard        → Leaderboard for employees/models
+/spoofer            → Spoofer tool
+/admin              → Admin panel (licenses, events)
+/settings           → App settings
+/invoice            → Invoice generator
+/terms, /privacy    → Legal pages
+
+--------------------------------------------------------------------------------
+SCRAPER PAGE (/scraper) — app/scraper/page.tsx
+--------------------------------------------------------------------------------
+This is the largest and most complex page (~2900 lines). It has 5 platform tabs:
+
+  TABS: Reddit | Instagram | TikTok | Twitter/X | YouTube | Threads
+  (YouTube and Threads tabs exist but are minimal stubs)
+
+Each tab is its own React component function:
+  - RedditTab
+  - SocialTab (handles both Instagram and TikTok, platform passed as prop)
+  - TwitterTab
+  - YoutubeTab (stub)
+  - ThreadsTab (stub)
+
+--- REDDIT TAB ---
+Uses direct Reddit JSON API (no Apify, no OAuth).
+API route: GET /api/scrape/reddit?username=X&range=90
+
+What it shows:
+  - Profile card: avatar, username, account age, karma breakdown, status
+    (suspended / shadowbanned / active), bio, bio links (extracted from profile
+    description — detects OnlyFans, Fansly, Linktree, etc.)
+  - Date range filter: 24h / 7d / 30d / 90d (affects stats display only;
+    scan always fetches 90 days of posts for calendar coverage)
+  - Karma stats: total, post, comment, account value score
+  - Post activity stats: posts in range, avg score, most active day, account value
+  - PostingCalendar (GitHub-style heatmap)
+  - Post activity chart (bar chart by hour)
+  - Top subreddits (with copy buttons)
+  - Peak posting hours (UTC bar chart)
+  - Best performing posts (top 10 by score)
+  - Save karma count to Supabase
+
+Scan flow:
+  1. Fetch about.json → get profile/karma/bio
+  2. Paginate submitted.json (up to 1000 posts, stop when past cutoff)
+  3. If submitted.json returns 0 posts (Reddit blocks Vercel IPs silently),
+     fallback to /search.json?q=author%3A{username}&sort=new&limit=100&t=year
+  4. Extract bio links (filters out Reddit-own CDN domains, extracts OF/Fansly/etc)
+  5. Persist post dates to account_post_dates Supabase table
+
+--- INSTAGRAM TAB (SocialTab platform="instagram") ---
+API route: GET /api/scrape/instagram?username=X&limit=N
+Uses Apify with TWO-ACTOR FALLBACK:
+  1. apify~instagram-scraper (directUrls + resultsType:"details") → memory=512
+  2. apify~instagram-post-scraper (usernames) → memory=256
+  Falls back to actor 2 if actor 1 fails or returns no usable data.
+
+What it shows:
+  - SocialProfileCard: avatar (proxied), full name, @handle, verified badge,
+    private badge, bio, bioLink (copy chip)
+  - Stats: Avg Likes, Avg Comments, Engagement Rate, Posts Analysed
+  - PostingCalendar with Rescan button (fetches more posts for wider date range)
+  - Hashtag cloud (top 10 most used hashtags — extracted from post captions
+    and the dedicated hashtags array)
+  - Recent posts grid (thumbnails proxied via /api/proxy-image)
+  - Top posts (by likes)
+  - Growth history: snapshots table + line chart (from Supabase snapshots)
+  - Manual Update form (at the BOTTOM) — saves a snapshot to Supabase
+  - OAuth connect/disconnect for official Instagram API
+  - IG session cookie input (alternative auth method for higher rate limits)
+
+--- TIKTOK TAB (SocialTab platform="tiktok") ---
+API route: GET /api/scrape/tiktok?username=X&limit=N
+          GET /api/scrape/tiktok/videos?username=X
+Uses Apify: clockworks~tiktok-scraper, memory=256, timeout=55
+Default resultsPerPage: 50 (was 30, increased for better history coverage)
+
+What it shows:
+  - SocialProfileCard: avatar, nickname, @handle, verified badge, bio, bioLink
+  - Stats: Followers, Following, Videos, Total Likes, Avg Views, Eng. Rate
+  - PostingCalendar with Rescan button
+  - Hashtag cloud (top 10)
+  - Videos list (cover image proxied, sorted by play count)
+  - Posting heatmap (by day of week + by hour)
+  - Growth history: snapshots + line chart
+  - Manual Update form (at the BOTTOM)
+
+--- TWITTER/X TAB (TwitterTab) ---
+API route: GET /api/scrape/twitter?username=X&limit=N
+Uses Apify: apidojo~tweet-scraper, memory=256, timeout=55
+Input format: { startUrls: [{url: "https://twitter.com/{username}"}], maxItems: N, addUserInfo: true }
+Default tweetLimit: 30
+
+What it shows:
+  - Profile card (inline, not SocialProfileCard component): avatar (proxied),
+    display name, @handle, verified badge, bio, bioLink, join date
+  - Stats: Followers, Following, Tweets, Avg Likes, Avg Views, Eng. Rate
+  - PostingCalendar (no rescan button — Twitter doesn't need it)
+  - Hashtag cloud (top 10)
+  - Top tweets list: ranked by likes, shows text, likes/retweets/replies/views,
+    date, external link
+  - Posting pattern heatmap: by day of week + by hour (inline calculation)
+
+--------------------------------------------------------------------------------
+SHARED COMPONENTS in scraper/page.tsx
+--------------------------------------------------------------------------------
+
+ScanBar
+  Universal top bar shown on all tabs. Shows current handle, Scan button,
+  last scan age. Appears above all content.
+
+StatCard
+  Small metric card: icon, label, value, optional sub-label.
+
+CopyChip
+  Copy-to-clipboard button for a URL. Shows check icon on success.
+
+PostingCalendar
+  GitHub-style contribution heatmap + stats.
+  Props: entries (live data), persistedCounts (Supabase cached dates),
+         label, emptyMessage, onRescan (callback), rescanning (bool)
+  Features:
+    - Month selector: 1M / 2M / 3M / 6M / 12M buttons
+    - Custom date range: two date inputs
+    - Rescan button (only shown when onRescan prop provided, hidden in custom mode)
+    - Calendar grid: weeks as columns, days as rows, color-coded by post count
+    - Stats row: total posts, active days, longest streak, current streak,
+                 best day, best hour
+    - Day click: shows list of posts for that day
+    - Hour heatmap (24-column grid)
+    - Day-of-week bar chart
+  IMPORTANT BUG FIX: Uses ldate() helper (local YYYY-MM-DD) instead of
+  toISOString() to avoid UTC timezone shift hiding today/yesterday for UTC+
+  timezone users.
+
+HashtagCloud
+  Displays top hashtags as colored pills. Larger = more frequent.
+  accentColor prop: 'purple' | 'pink' | 'cyan'
+
+SocialProfileCard
+  Used for Instagram and TikTok tabs.
+  Shows: avatar (proxied), full name, @handle, platform icon, verified badge,
+  private badge, bio text, bioLink (as CopyChip), follower/following/posts counts.
+
+proxyImg(url)
+  Helper function. Checks if URL hostname matches known CDN hosts
+  (cdninstagram, fbcdn.net, tiktokcdn, p16-sign, p19-sign, p77-sign, twimg.com).
+  If yes, rewrites to /api/proxy-image?url=... to avoid CORS/hotlink blocking.
+  Used on ALL image src attributes throughout the scraper page and vault page.
+
+ldate(d: Date)
+  Returns local YYYY-MM-DD string. Fixes UTC timezone bug in PostingCalendar.
+
+--------------------------------------------------------------------------------
+API ROUTES
+--------------------------------------------------------------------------------
+
+GET /api/scrape/reddit?username=X&range=90
+  Direct Reddit JSON API. No Apify.
+  - Fetches about.json for profile
+  - Paginates submitted.json (up to 1000 posts, sorted by new)
+  - Fallback: if submitted.json returns 0, tries /search.json?q=author%3AX
+  - Extracts bio links from subreddit description fields
+  - Returns: username, karma, accountAge, bio, bioLinks, icon, posts[]
+
+GET /api/scrape/instagram?username=X&limit=N (default 30, max 200)
+  Two-actor Apify fallback.
+  Actor 1: apify~instagram-scraper (directUrls, resultsType:"details", memory=512)
+  Actor 2: apify~instagram-post-scraper (usernames, memory=256) — runs if actor 1 fails
+  Returns: blocked, username, fullName, followers, following, posts, bio,
+           bioLink, isPrivate, isVerified, avatar, recentPosts[], topPosts[],
+           topHashtags[{tag,count}] (top 10), avgLikes, avgComments,
+           engagementRate, source:"apify", authMethod:"public"
+
+GET /api/scrape/tiktok?username=X&limit=N (default 50, max 200)
+  Apify: clockworks~tiktok-scraper (memory=256)
+  Input: { profiles: ["https://www.tiktok.com/@{username}"], resultsPerPage, scrapeType:"user" }
+  Returns: blocked, username, nickname, fullName, followers, following, likes,
+           posts, bio, bioLink, isVerified, avatar, videos[], topHashtags[],
+           avgViews, avgLikes, avgComments, engagementRate, source:"apify"
+
+GET /api/scrape/tiktok/videos?username=X
+  Same actor, returns videos sorted by playCount descending.
+  Returns: blocked, username, videos[], totalViews, avgViews, videoCount
+
+GET /api/scrape/twitter?username=X&limit=N (default 30, max 200)
+  Apify: apidojo~tweet-scraper (memory=256)
+  Input: { startUrls:[{url:"https://twitter.com/{username}"}], maxItems, addUserInfo:true }
+  Returns: blocked, username, name, bio, bioLink, followers, following, tweets,
+           verified, accountCreated, avatar, recentTweets[], topTweets[],
+           topHashtags[], engagementRate, avgLikes, avgRetweets, avgViews,
+           source:"apify"
+  NOTE: pos() helper used on all count fields to prevent negative values.
+  NOTE: topTweets = recentTweets filtered (no retweets) sorted by likes, top 10.
+
+GET /api/proxy-image?url=ENCODED_URL
+  Server-side image proxy. Fetches CDN images with correct Referer/UA headers
+  to bypass hotlink protection on Instagram/TikTok CDNs.
+  Allowed hosts whitelist: cdninstagram.com, fbcdn.net, instagram.com,
+    tiktokcdn.com, tiktok.com, p16-sign, p19-sign, p77-sign,
+    pbs.twimg.com, abs.twimg.com, video.twimg.com
+  Sets Referer per domain (instagram.com for IG CDN, tiktok.com for TT CDN).
+  Cache-Control: public, max-age=86400 (24h browser cache).
+
+GET /api/snapshots?account_id=X
+  Returns snapshots from Supabase for growth history charts.
+
+POST /api/snapshots
+  Saves a new snapshot (followers, following, posts, bio, bio_link).
+
+GET/POST /api/oauth/status, /api/oauth/disconnect
+  Manages Instagram/TikTok OAuth connection status per account.
+
+GET /api/auth/instagram/connect, /api/auth/instagram/callback
+GET /api/auth/tiktok/connect, /api/auth/tiktok/callback
+  OAuth flow for official API connections.
+
+GET /api/refresh/instagram?account_id=X
+GET /api/refresh/tiktok?account_id=X
+  Refreshes OAuth tokens and saves latest stats.
+
+--------------------------------------------------------------------------------
+DATABASE (Supabase tables used)
+--------------------------------------------------------------------------------
+social_accounts
+  id, handle, platform, followers, following, posts, bio, bio_link,
+  growth_24h, growth_7d, assigned_to (→ profiles), onlyfans_url, fansly_url,
+  linktree_url, ig_session_cookie, ig_session_cookie_updated_at
+
+snapshots
+  id, account_id, created_at, followers, following, posts, bio, bio_link
+
+account_post_dates
+  account_id, post_date (YYYY-MM-DD), post_count
+  Used to persist Reddit/IG/TikTok posting history across sessions.
+
+profiles
+  id, full_name — employees/models assigned to accounts
+
+vault_items (used in /vault)
+  id, title, platform, thumbnail_url, tags, etc.
+
+licenses / events — used in /admin
+
+--------------------------------------------------------------------------------
+CONTENT VAULT (/vault — app/vault/page.tsx)
+--------------------------------------------------------------------------------
+Stores media content items with:
+  - title, platform, thumbnail_url, tags
+  - All thumbnails displayed through proxyImg() helper to handle CDN images
+  - Same PROXY_HOSTS list as scraper page
+
+--------------------------------------------------------------------------------
+ELECTRON WRAPPER
+--------------------------------------------------------------------------------
+The app has an optional Electron desktop wrapper.
+Key config: fixed port 3737 (not random).
+OAuth redirect URIs must point to localhost:3737 for Electron builds.
+The Electron setup is separate from the Next.js app.
+
+--------------------------------------------------------------------------------
+ENVIRONMENT VARIABLES NEEDED
+--------------------------------------------------------------------------------
+NEXT_PUBLIC_SUPABASE_URL        — Supabase project URL
+NEXT_PUBLIC_SUPABASE_ANON_KEY   — Supabase anon key
+APIFY_API_TOKEN                 — Apify API token (for IG/TikTok/Twitter scraping)
+INSTAGRAM_CLIENT_ID             — For official IG OAuth
+INSTAGRAM_CLIENT_SECRET
+TIKTOK_CLIENT_ID                — For official TikTok OAuth
+TIKTOK_CLIENT_SECRET
+NEXTAUTH_URL / NEXTAUTH_SECRET  — If used
+
+Must be set in Vercel dashboard for production. The APIFY_API_TOKEN is checked
+at runtime — if missing, scraper routes return { blocked: true, error: "Apify
+not configured." } immediately.
+
+--------------------------------------------------------------------------------
+APIFY ACTORS USED & CREDIT NOTES
+--------------------------------------------------------------------------------
+clockworks~tiktok-scraper     — TikTok profiles + videos
+  memory=256MB, timeout=55s, resultsPerPage=50 (default)
+
+apify~instagram-scraper       — Instagram profile + latestPosts (primary)
+  memory=512MB (needs more for headless browser), timeout=50s
+
+apify~instagram-post-scraper  — Instagram posts with embedded owner info (fallback)
+  memory=256MB, timeout=50s
+
+apidojo~tweet-scraper         — Twitter/X tweets + user info
+  memory=256MB, timeout=55s, maxItems=30 (default)
+
+Credit optimization: memory reduced from 512→256 for TikTok, Twitter, and IG
+fallback. Instagram primary kept at 512 as it runs a headless browser.
+The two-actor IG approach costs double on failures (actor 1 times out, then
+actor 2 runs). To save credits, actor 1 has a 50s timeout with 52s AbortSignal.
+
+--------------------------------------------------------------------------------
+RECENT CHANGES (last 2 sessions — April 2026)
+--------------------------------------------------------------------------------
+
+1. LAYOUT REORDER (Instagram & TikTok tabs)
+   Old order: stats → posts/videos → calendar → hashtags → manual update
+   New order: profile card → stats → calendar (with rescan) → hashtags →
+              posts/videos → heatmap → growth history → manual update (bottom)
+
+2. CALENDAR RESCAN BUTTON
+   PostingCalendar now accepts onRescan(months) and rescanning props.
+   Button appears next to month selector. Triggers handleRescanWithLimit()
+   which calculates limit = Math.min(Math.ceil(months * 15), 200) and
+   re-fetches with ?limit=N.
+
+3. INSTAGRAM MULTI-ACTOR FALLBACK
+   Was using only one Apify actor which often failed. Now tries two actors.
+
+4. TIKTOK DEFAULT RAISED TO 50 (was 30)
+   Allows ~3+ months of history by default.
+
+5. TWITTER/X SCRAPER ADDED (full tab)
+   New TwitterTab with profile card, stats, calendar, hashtag cloud,
+   top tweets ranked list, posting pattern heatmap.
+   Fixed: startUrls input format (not twitterHandles — that's wrong)
+   Fixed: pos() helper prevents negative engagement counts.
+
+6. PROFILE CARDS
+   SocialProfileCard component added for IG/TikTok.
+   TwitterTab has inline profile card.
+   All cards show: avatar, name, handle, verified, private/suspended, bio,
+   bioLink with copy button.
+
+7. IMAGE PROXY (/api/proxy-image)
+   New route. Fetches CDN images server-side with correct Referer header.
+   proxyImg() helper in scraper/page.tsx and vault/page.tsx rewrites src
+   attributes for known CDN hostnames.
+
+8. VAULT THUMBNAIL PROXY
+   vault/page.tsx updated to use proxyImg() on all thumbnail_url fields.
+
+9. TOP 10 HASHTAGS
+   All three platforms (IG, TikTok, Twitter) return exactly top 10 hashtags.
+   Extracted from both dedicated hashtag arrays and from text/caption parsing.
+
+10. REDDIT POSTS FIX
+    Reddit was returning 0 posts from Vercel IPs (silent blocking).
+    Fix: if submitted.json returns empty, fallback to search.json API.
+    Fix: frontend always sends range=90 so calendar has enough data.
+    IMPORTANT: Do NOT use a browser User-Agent for Reddit — it causes their
+    .json API to return different/empty responses. Keep:
+    'User-Agent': 'Trackify/1.0 AccountIntelligence'
+
+11. CALENDAR TIMEZONE FIX
+    PostingCalendar was using toISOString().slice(0,10) everywhere which
+    returns UTC dates. In UTC+ timezones this caused today and yesterday to
+    disappear from the calendar. Fixed with ldate(d) helper that uses
+    getFullYear/getMonth/getDate (all local time).
+
+12. APIFY CREDIT OPTIMIZATION
+    TikTok: 512→256 MB (both routes)
+    Twitter: 512→256 MB
+    Instagram fallback: 512→256 MB
+    Instagram primary: kept at 512 (needs headless browser)
+
+--------------------------------------------------------------------------------
+KNOWN ISSUES / THINGS TO WATCH
+--------------------------------------------------------------------------------
+- TypeScript build errors are ignored (next.config has ignoreBuildErrors: true).
+  Some pre-existing Recharts type errors exist around Formatter types (~lines
+  674 and 2040 in scraper/page.tsx). Do not worry about them.
+
+- Reddit scraping works without Apify but is sensitive to IP blocking. The
+  Vercel deployment sometimes gets blocked by Reddit. The search.json fallback
+  helps but is not 100% reliable. Do NOT try to fix this with browser User-Agent
+  — that breaks the .json endpoint responses.
+
+- Twitter/X scraper (apidojo~tweet-scraper) was unreliable. The correct input
+  format is startUrls + maxItems (NOT twitterHandles + tweetsDesiredCount).
+
+- Instagram has two actors as fallback. The primary (apify~instagram-scraper)
+  uses directUrls with resultsType:"details". The fallback (instagram-post-
+  scraper) uses usernames array.
+
+- The PostingCalendar's Rescan button is hidden when custom date mode is active
+  (because we can't map a custom date range to an Apify limit).
+
+- Electron uses port 3737. OAuth callbacks must be configured to use this port
+  for local/desktop builds.
+
+- The app was originally called OFMPro and was rebranded to Trackify. Some
+  legacy references may still say OFMPro.
+
+--------------------------------------------------------------------------------
+FILE STRUCTURE (key files)
+--------------------------------------------------------------------------------
+app/
+  scraper/page.tsx           — Main intelligence page (~2900 lines)
+  vault/page.tsx             — Content vault
+  dashboard/page.tsx         — Dashboard overview
+  accounts/page.tsx          — Account management
+  api/
+    scrape/
+      reddit/route.ts        — Reddit scraper (direct API)
+      instagram/route.ts     — Instagram scraper (Apify, 2-actor)
+      tiktok/route.ts        — TikTok scraper (Apify)
+      tiktok/videos/route.ts — TikTok video list (Apify)
+      twitter/route.ts       — Twitter scraper (Apify)
+    proxy-image/route.ts     — CDN image proxy
+    snapshots/route.ts       — Growth history snapshots
+    oauth/                   — OAuth status/disconnect
+    auth/                    — OAuth connect/callback flows
+    refresh/                 — Token refresh
+    admin/                   — Admin endpoints
+
+lib/
+  supabase.ts                — Supabase client
+
+vercel.json                  — maxDuration: 60 for all scraper + proxy routes
+
+================================================================================
+END OF NOTES
+================================================================================
